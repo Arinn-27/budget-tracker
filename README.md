@@ -59,7 +59,7 @@ Budget_app/
 │   └── requirements.txt             # Python dependencies (pdfplumber, pandas)
 ├── .env.example                     # Safe template for optional local environment overrides
 ├── .gitignore                       # Security-first ignore rules blocking PDFs, CSVs, and SQLite DBs
-└── LICENSE                          # MIT License
+└── LICENSE                          # Proprietary License
 ```
 
 ---
@@ -148,4 +148,4 @@ python3 scripts/amex_boost_analyzer.py statements/
 
 ## License
 
-Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for full details.
+All Rights Reserved. Provided for personal use only. See [`LICENSE`](LICENSE) for full details.
