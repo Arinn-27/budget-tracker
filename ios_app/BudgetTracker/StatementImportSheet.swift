@@ -330,7 +330,7 @@ public struct StatementImportSheet: View {
                 Text("Auto-Match per Transaction").tag("")
                 ForEach(db.accounts) { acc in
                     let numSuffix = (acc.accountNumber ?? "").isEmpty ? "" : " •••• \(acc.accountNumber ?? "")"
-                    Text("\(acc.name)\(numSuffix) (\(formatCurrencyWithCommas(acc.balance)))").tag(acc.id)
+                    Text("\(db.accountBreadcrumb(for: acc.id))\(numSuffix) (\(formatCurrencyWithCommas(db.effectiveBalance(for: acc.id))))").tag(acc.id)
                 }
             }
             .pickerStyle(.menu)
@@ -390,7 +390,8 @@ public struct StatementImportSheet: View {
                 let rowAccountLabel: String? = {
                     if let selAcc = selectedAccountObj {
                         let num = selAcc.accountNumber ?? ""
-                        return num.isEmpty ? selAcc.name : "\(selAcc.name) •••• \(num)"
+                        let breadcrumb = db.accountBreadcrumb(for: selAcc.id)
+                        return num.isEmpty ? breadcrumb : "\(breadcrumb) •••• \(num)"
                     }
                     if let itemAcc = preview.item.account, !itemAcc.isEmpty {
                         return itemAcc
@@ -461,7 +462,7 @@ public struct StatementImportSheet: View {
                     
                     Spacer()
                     
-                    Text(formatCurrencyWithCommas(preview.item.amount, showSign: true))
+                    Text(formatCurrencyWithCommas(preview.item.amount < 0 ? abs(preview.item.amount) : preview.item.amount, showSign: preview.item.amount < 0))
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                         .foregroundColor(preview.item.amount < 0 ? AppleTheme.accentGreen : .white)
                 }

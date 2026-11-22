@@ -864,7 +864,30 @@ public class DatabaseManager: ObservableObject {
             }
         }
         sqlite3_finalize(statement)
-        return loadedAccounts
+        
+        let byID = Dictionary(uniqueKeysWithValues: loadedAccounts.map { ($0.id, $0) })
+        func breadcrumbPath(for acc: Account) -> String {
+            var parts: [String] = []
+            var current: Account? = acc
+            var visited = Set<String>()
+            while let cur = current, !visited.contains(cur.id) {
+                visited.insert(cur.id)
+                parts.insert(cur.name, at: 0)
+                if let pID = cur.parentID {
+                    current = byID[pID]
+                } else {
+                    current = nil
+                }
+            }
+            return parts.joined(separator: " > ")
+        }
+        
+        return loadedAccounts.sorted { a, b in
+            if a.type != b.type {
+                return a.type.rawValue < b.type.rawValue
+            }
+            return breadcrumbPath(for: a).localizedCaseInsensitiveCompare(breadcrumbPath(for: b)) == .orderedAscending
+        }
     }
     
     internal func loadTransactions() -> [Transaction] {
@@ -1766,7 +1789,7 @@ public class DatabaseManager: ObservableObject {
                 current = nil
             }
         }
-        return parts.joined(separator: " › ")
+        return parts.joined(separator: " > ")
     }
     
     /// Effective balance of an account:
@@ -2150,8 +2173,8 @@ public class DatabaseManager: ObservableObject {
         // Asset increases by amount (+amount); Liability reduces debt (-amount)
         adjustAccountBalance(id: toId, delta: toIsLiability ? -amount : amount)
         
-        let fromAcc = accounts.first(where: { $0.id == fromId })?.name ?? "Account"
-        let toAcc = accounts.first(where: { $0.id == toId })?.name ?? "Account"
+        let fromAcc = accounts.contains(where: { $0.id == fromId }) ? accountBreadcrumb(for: fromId) : "Account"
+        let toAcc = accounts.contains(where: { $0.id == toId }) ? accountBreadcrumb(for: toId) : "Account"
         let transferDate = Date()
         let dateStr = dateFormatter.string(from: transferDate)
         

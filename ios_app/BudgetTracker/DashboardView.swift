@@ -868,21 +868,23 @@ struct HomeTabView: View {
                     
                     // MARK: - Apple Card Spending Summary Card
                     VStack(alignment: .leading, spacing: 16) {
-                        HStack {
+                        HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(selectedFlow == .expense ? "TOTAL SPENT" : "TOTAL INCOME")
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundColor(AppleTheme.labelSecondary)
                                     .kerning(0.8)
                                 
-                                Text(formatCurrencyWithCommas(selectedFlow == .expense ? totalExpense : totalIncome))
+                                Text(formatCurrencyWithCommas(selectedFlow == .expense ? totalExpense : totalIncome, showSign: selectedFlow == .income))
                                     .font(.system(size: 38, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.6)
                                     .contentTransition(.numericText())
                             }
                             
-                            Spacer()
+                            Spacer(minLength: 8)
                             
                             // Flow Picker (Expense vs Income)
                             HStack(spacing: 2) {
@@ -905,6 +907,7 @@ struct HomeTabView: View {
                                     }
                                 }
                             }
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(3)
                             .background(AppleTheme.bgTertiary)
                             .clipShape(Capsule())
@@ -1256,6 +1259,8 @@ struct HomeTabView: View {
                 Text(formatCurrencyWithCommas(dailyAverage))
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .contentTransition(.numericText())
                 
                 Text("Day \(currentDayOfMonth) of \(daysInCurrentMonth)")
@@ -1299,6 +1304,8 @@ struct HomeTabView: View {
                 Text(totalMonthlyBudget > 0 ? "\(formatWholeWithCommas(safeToSpendPerDay))/day" : "No budget")
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .contentTransition(.numericText())
                 
                 let isOver = budgetActualSpendPace > budgetExpectedPace * 1.15
@@ -1363,6 +1370,8 @@ struct HomeTabView: View {
                 Text(formatCurrencyWithCommas(netFlow, showSign: true))
                     .font(.system(size: 20, weight: .bold, design: .rounded))
                     .foregroundColor(netFlow >= 0 ? AppleTheme.accentGreen : AppleTheme.accentRed)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .contentTransition(.numericText())
                 
                 Text(netFlow >= 0 ? "Surplus saved" : "Deficit this period")
@@ -3866,11 +3875,11 @@ struct TransactionRowView: View {
                         .font(.system(size: 12))
                         .foregroundColor(AppleTheme.labelSecondary)
                     
-                    if let accName = acc?.name {
+                    if let accID = acc?.id {
                         Text("•")
                             .font(.system(size: 10))
                             .foregroundColor(AppleTheme.labelTertiary)
-                        Text(accName)
+                        Text(db.accountBreadcrumb(for: accID))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundColor(AppleTheme.labelSecondary)
                             .lineLimit(1)
@@ -3893,7 +3902,7 @@ struct TransactionRowView: View {
             
             Spacer()
             
-            Text(formatCurrencyWithCommas(transaction.amount, showSign: transaction.isIncome))
+            Text(formatCurrencyWithCommas(transaction.isIncome ? abs(transaction.amount) : transaction.amount, showSign: transaction.isIncome))
                 .font(.system(size: 15, weight: .bold, design: .rounded))
                 .foregroundColor(transaction.isIncome ? AppleTheme.accentGreen : .white)
         }
@@ -5153,7 +5162,10 @@ struct RecurringTransactionsManagerView: View {
         let style = item.type == .transfer
             ? CategoryStyle(icon: "arrow.left.arrow.right", color: AppleTheme.accentBlue, emoji: "🔄")
             : CategoryStyle.style(for: item.categoryName ?? item.name)
-        let accName = db.accountsByID[item.accountID ?? ""]?.name
+        let accName: String? = {
+            guard let aid = item.accountID, db.accountsByID[aid] != nil else { return nil }
+            return db.accountBreadcrumb(for: aid)
+        }()
         let typeColor = accentColor(for: item.type)
         let amtColor: Color = !item.isActive ? AppleTheme.labelSecondary : (item.type == .income ? AppleTheme.accentGreen : .white)
         
@@ -5887,7 +5899,7 @@ struct CategoryKeypadEntryView: View {
                                     Text("No Accounts Configured")
                                 } else {
                                     ForEach(db.accounts) { acc in
-                                        Button("\(acc.name) (\(formatCurrencyWithCommas(acc.balance)))") {
+                                        Button("\(db.accountBreadcrumb(for: acc.id)) (\(formatCurrencyWithCommas(db.effectiveBalance(for: acc.id))))") {
                                             selectedAccount = acc
                                         }
                                     }
@@ -5896,7 +5908,7 @@ struct CategoryKeypadEntryView: View {
                                 HStack(spacing: 5) {
                                     Image(systemName: "creditcard.fill")
                                         .font(.system(size: 11))
-                                    Text(selectedAccount?.name ?? (db.accounts.isEmpty ? "No Account" : "Account"))
+                                    Text(selectedAccount.map { db.accountBreadcrumb(for: $0.id) } ?? (db.accounts.isEmpty ? "No Account" : "Account"))
                                         .font(.system(size: 12, weight: .semibold))
                                         .lineLimit(1)
                                 }
@@ -7019,12 +7031,12 @@ struct TransferFundsSheetView: View {
                                 Picker("From Account", selection: $fromAccountID) {
                                     if mode == .payCreditCard {
                                         ForEach(debitAccounts) { acc in
-                                            Text("\(acc.name) (\(formatCurrencyWithCommas(acc.balance)))").tag(acc.id)
+                                            Text("\(db.accountBreadcrumb(for: acc.id)) (\(formatCurrencyWithCommas(db.effectiveBalance(for: acc.id))))").tag(acc.id)
                                         }
                                         Text("Other (cash / external)").tag(externalSourceID)
                                     } else {
                                         ForEach(db.accounts) { acc in
-                                            Text("\(acc.name) (\(formatCurrencyWithCommas(acc.balance)))").tag(acc.id)
+                                            Text("\(db.accountBreadcrumb(for: acc.id)) (\(formatCurrencyWithCommas(db.effectiveBalance(for: acc.id))))").tag(acc.id)
                                         }
                                     }
                                 }
@@ -7059,7 +7071,7 @@ struct TransferFundsSheetView: View {
                                     Spacer()
                                     Picker("To Account", selection: $toAccountID) {
                                         ForEach(db.accounts) { acc in
-                                            Text("\(acc.name) (\(formatCurrencyWithCommas(acc.balance)))").tag(acc.id)
+                                            Text("\(db.accountBreadcrumb(for: acc.id)) (\(formatCurrencyWithCommas(db.effectiveBalance(for: acc.id))))").tag(acc.id)
                                         }
                                     }
                                     .pickerStyle(MenuPickerStyle())
@@ -7076,7 +7088,7 @@ struct TransferFundsSheetView: View {
                                     Spacer()
                                     Picker("Credit Card", selection: $toAccountID) {
                                         ForEach(creditAccounts) { acc in
-                                            Text("\(acc.name) (Owed: \(formatCurrencyWithCommas(acc.balance)))").tag(acc.id)
+                                            Text("\(db.accountBreadcrumb(for: acc.id)) (Owed: \(formatCurrencyWithCommas(acc.balance)))").tag(acc.id)
                                         }
                                     }
                                     .pickerStyle(MenuPickerStyle())

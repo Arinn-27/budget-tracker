@@ -397,8 +397,7 @@ public struct Account: Identifiable, Hashable {
         if let custom = accountNumber?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             return "•••• \(custom)"
         }
-        let hash = abs(id.hashValue) % 9000 + 1000
-        return "•••• \(hash)"
+        return "•••• 1234"
     }
     
     public var institutionColor: Color {
