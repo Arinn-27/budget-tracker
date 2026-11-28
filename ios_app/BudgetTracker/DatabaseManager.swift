@@ -1114,6 +1114,36 @@ public class DatabaseManager: ObservableObject {
         refreshData()
     }
     
+    /// Checks whether a transaction with the same absolute amount (within $0.01) for the given account
+    /// was already inserted within the last `withinSeconds` seconds using SQLite's `created_at` timestamp.
+    public func hasRecentDuplicateTransaction(amount: Double, accountID: String?, withinSeconds: Int = 120) -> Bool {
+        let sql = """
+            SELECT 1 FROM transactions
+            WHERE ABS(ABS(amount) - ?) < 0.01
+              AND (? IS NULL OR account_id = ?)
+              AND created_at >= datetime('now', '-' || ? || ' seconds')
+            LIMIT 1;
+        """
+        var stmt: OpaquePointer? = nil
+        var isDuplicate = false
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_double(stmt, 1, abs(amount))
+            if let accID = accountID, !accID.isEmpty {
+                sqlite3_bind_text(stmt, 2, accID, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 3, accID, -1, SQLITE_TRANSIENT)
+            } else {
+                sqlite3_bind_null(stmt, 2)
+                sqlite3_bind_null(stmt, 3)
+            }
+            sqlite3_bind_int(stmt, 4, Int32(max(0, withinSeconds)))
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                isDuplicate = true
+            }
+        }
+        sqlite3_finalize(stmt)
+        return isDuplicate
+    }
+    
     public func deleteTransaction(uuid: String) {
         execute(sql: "BEGIN IMMEDIATE;")
         

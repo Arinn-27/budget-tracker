@@ -20,6 +20,7 @@
 		D31A21C42C71B48E00A638DF /* BudgetTrackerWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31A21C32C71B48E00A638DF /* BudgetTrackerWidget.swift */; };
 		D31A21C62C71B48E00A638DF /* BudgetTrackerWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D31A21C52C71B48E00A638DF /* BudgetTrackerWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D31A21D52C71B48E00A638DF /* AppShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31A21D42C71B48E00A638DF /* AppShortcuts.swift */; };
+		D31A21D72C71B48E00A638DF /* WalletNotificationIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31A21D62C71B48E00A638DF /* WalletNotificationIntent.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -62,6 +63,7 @@
 		D31A21CA2C71B48E00A638DF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D31A21CB2C71B48E00A638DF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D31A21D42C71B48E00A638DF /* AppShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShortcuts.swift; sourceTree = "<group>"; };
+		D31A21D62C71B48E00A638DF /* WalletNotificationIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletNotificationIntent.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -113,6 +115,7 @@
 				D31A21A02C71B48E00A638DE /* Models.swift */,
 				D31A21C02C71B48E00A638DF /* WidgetSharedModels.swift */,
 				D31A21D42C71B48E00A638DF /* AppShortcuts.swift */,
+				D31A21D62C71B48E00A638DF /* WalletNotificationIntent.swift */,
 				D31A21CA2C71B48E00A638DF /* Info.plist */,
 			);
 			path = BudgetTracker;
@@ -236,6 +239,7 @@
 				D31A21AD2C71B48E00A638DF /* StatementImportSheet.swift in Sources */,
 				D31A21C12C71B48E00A638DF /* WidgetSharedModels.swift in Sources */,
 				D31A21D52C71B48E00A638DF /* AppShortcuts.swift in Sources */,
+				D31A21D72C71B48E00A638DF /* WalletNotificationIntent.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
