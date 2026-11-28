@@ -1423,6 +1423,139 @@ public class DatabaseManager: ObservableObject {
         refreshData()
     }
     
+    // MARK: - Transfer Pair Lookup & Editing
+    
+    public func pairedTransaction(for tx: Transaction) -> Transaction? {
+        guard let pairID = tx.transferPairID, !pairID.isEmpty else { return nil }
+        return transactions.first(where: { $0.uuid == pairID })
+    }
+    
+    public func transferLegs(for tx: Transaction) -> (outflow: Transaction, inflow: Transaction)? {
+        guard let pair = pairedTransaction(for: tx) else { return nil }
+        if tx.amount >= 0 && pair.amount < 0 {
+            return (outflow: tx, inflow: pair)
+        } else if tx.amount < 0 && pair.amount >= 0 {
+            return (outflow: pair, inflow: tx)
+        } else if tx.amount >= pair.amount {
+            return (outflow: tx, inflow: pair)
+        } else {
+            return (outflow: pair, inflow: tx)
+        }
+    }
+    
+    public func updateTransferPair(
+        outflowUUID: String,
+        inflowUUID: String,
+        fromAccountID: String,
+        toAccountID: String,
+        amount: Double,
+        date: Date,
+        notes: String? = nil,
+        isRecurring: Bool = false,
+        recurringFrequency: String? = nil
+    ) {
+        let absAmount = abs(amount)
+        guard absAmount > 0, fromAccountID != toAccountID else { return }
+        
+        execute(sql: "BEGIN IMMEDIATE;")
+        
+        // 1. Fetch old records to atomically reverse previous account balance deltas
+        func fetchOld(uuid: String) -> (amount: Double?, accountID: String?) {
+            var amt: Double? = nil
+            var accID: String? = nil
+            var stmt: OpaquePointer? = nil
+            if sqlite3_prepare_v2(db, "SELECT amount, account_id FROM transactions WHERE uuid = ?;", -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, uuid, -1, SQLITE_TRANSIENT)
+                if sqlite3_step(stmt) == SQLITE_ROW {
+                    amt = sqlite3_column_double(stmt, 0)
+                    if sqlite3_column_type(stmt, 1) != SQLITE_NULL, let c = sqlite3_column_text(stmt, 1) {
+                        accID = String(cString: c)
+                    }
+                }
+            }
+            sqlite3_finalize(stmt)
+            return (amt, accID)
+        }
+        
+        let oldOut = fetchOld(uuid: outflowUUID)
+        let oldIn = fetchOld(uuid: inflowUUID)
+        
+        if let oldAcc = oldOut.accountID, let oldAmt = oldOut.amount {
+            adjustAccountBalance(id: oldAcc, delta: -balanceDelta(accountID: oldAcc, amount: oldAmt))
+        }
+        if let oldAcc = oldIn.accountID, let oldAmt = oldIn.amount {
+            adjustAccountBalance(id: oldAcc, delta: -balanceDelta(accountID: oldAcc, amount: oldAmt))
+        }
+        
+        // 2. Compute updated labels for both legs
+        let toIsLiability = isLiability(toAccountID)
+        let fromAccName = accounts.contains(where: { $0.id == fromAccountID }) ? accountBreadcrumb(for: fromAccountID) : "Account"
+        let toAccName = accounts.contains(where: { $0.id == toAccountID }) ? accountBreadcrumb(for: toAccountID) : "Account"
+        let fromMerchant = toIsLiability ? "Credit Card Payment - \(toAccName)" : "Transfer to \(toAccName)"
+        let toMerchant = toIsLiability ? "Payment Received - \(fromAccName)" : "Transfer from \(fromAccName)"
+        let subCategory = toIsLiability ? "Credit Card Payment" : "Transfer"
+        let dateStr = dateFormatter.string(from: date)
+        let cleanNotes = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanFreq = recurringFrequency?.trimmingCharacters(in: .whitespacesAndNewlines)
+        
+        let updateSQL = """
+            UPDATE transactions
+            SET date = ?, amount = ?, category_id = NULL, merchant = ?, sub_category = ?, notes = ?, source = 'transfer', account_id = ?, is_recurring = ?, recurring_frequency = ?
+            WHERE uuid = ?;
+        """
+        
+        func updateLeg(uuid: String, legAmount: Double, merchant: String, accountID: String) {
+            var stmt: OpaquePointer? = nil
+            if sqlite3_prepare_v2(db, updateSQL, -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, dateStr, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_double(stmt, 2, legAmount)
+                sqlite3_bind_text(stmt, 3, merchant, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 4, subCategory, -1, SQLITE_TRANSIENT)
+                if let n = cleanNotes, !n.isEmpty {
+                    sqlite3_bind_text(stmt, 5, n, -1, SQLITE_TRANSIENT)
+                } else {
+                    sqlite3_bind_null(stmt, 5)
+                }
+                sqlite3_bind_text(stmt, 6, accountID, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_int(stmt, 7, isRecurring ? 1 : 0)
+                if isRecurring, let rf = cleanFreq, !rf.isEmpty {
+                    sqlite3_bind_text(stmt, 8, rf, -1, SQLITE_TRANSIENT)
+                } else {
+                    sqlite3_bind_null(stmt, 8)
+                }
+                sqlite3_bind_text(stmt, 9, uuid, -1, SQLITE_TRANSIENT)
+                _ = sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+        
+        updateLeg(uuid: outflowUUID, legAmount: absAmount, merchant: fromMerchant, accountID: fromAccountID)
+        updateLeg(uuid: inflowUUID, legAmount: -absAmount, merchant: toMerchant, accountID: toAccountID)
+        
+        // 3. Apply new balance deltas to both accounts
+        adjustAccountBalance(id: fromAccountID, delta: balanceDelta(accountID: fromAccountID, amount: absAmount))
+        adjustAccountBalance(id: toAccountID, delta: balanceDelta(accountID: toAccountID, amount: -absAmount))
+        
+        execute(sql: "COMMIT;")
+        
+        if isRecurring && absAmount > 0 {
+            let freq = RecurringFrequency(rawValue: recurringFrequency ?? "Monthly") ?? .monthly
+            addOrUpdateRecurringPaymentForTransaction(
+                name: fromMerchant,
+                amount: absAmount,
+                categoryID: nil,
+                categoryName: nil,
+                accountID: fromAccountID,
+                frequency: freq,
+                startDate: dateStr,
+                notes: notes,
+                type: .transfer
+            )
+        }
+        
+        refreshData()
+    }
+    
     // MARK: - Refund Transactions Management
     
     public func refunds(for originalUUID: String) -> [Transaction] {
@@ -2185,6 +2318,7 @@ public class DatabaseManager: ObservableObject {
         fromId: String,
         toId: String,
         amount: Double,
+        date: Date = Date(),
         notes: String? = nil,
         isRecurring: Bool = false,
         recurringFrequency: String? = nil
@@ -2205,8 +2339,7 @@ public class DatabaseManager: ObservableObject {
         
         let fromAcc = accounts.contains(where: { $0.id == fromId }) ? accountBreadcrumb(for: fromId) : "Account"
         let toAcc = accounts.contains(where: { $0.id == toId }) ? accountBreadcrumb(for: toId) : "Account"
-        let transferDate = Date()
-        let dateStr = dateFormatter.string(from: transferDate)
+        let dateStr = dateFormatter.string(from: date)
         
         let fromMerchant = toIsLiability ? "Credit Card Payment - \(toAcc)" : "Transfer to \(toAcc)"
         let toMerchant = toIsLiability ? "Payment Received - \(fromAcc)" : "Transfer from \(fromAcc)"
@@ -2808,7 +2941,7 @@ public class DatabaseManager: ObservableObject {
     public func generateCSVExport() -> String {
         var csv = "UUID,Date,Amount,Type,Category,SubCategory,Notes,Merchant,Account,Source\n"
         for tx in transactions {
-            let typeStr = tx.isIncome ? "Income" : "Expense"
+            let typeStr = tx.isTransfer ? "Transfer" : (tx.isRefund ? "Refund" : (tx.isIncome ? "Income" : "Expense"))
             let catStr = (tx.categoryName ?? "General").replacingOccurrences(of: ",", with: " ")
             let subStr = (tx.subCategory ?? "").replacingOccurrences(of: ",", with: " ")
             let notesStr = (tx.notes ?? "").replacingOccurrences(of: ",", with: " ").replacingOccurrences(of: "\n", with: " ")

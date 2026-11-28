@@ -710,18 +710,22 @@ private enum FormatterCache {
 }
 
 public extension Transaction {
+    var isTransfer: Bool {
+        source == "transfer" || transferPairID != nil
+    }
+    
     var isRefund: Bool {
         source == "refund" || refundOriginalUUID != nil
     }
     
     var isIncome: Bool {
-        if isRefund { return false }
+        if isRefund || isTransfer { return false }
         return amount < 0 || CategoryStyle.style(for: categoryName ?? "").isIncome
     }
     
     /// Net contribution to spending (expenses are positive, refunds subtract from expenses, transfers/income are 0)
     var netExpenseImpact: Double {
-        if source == "transfer" || isIncome { return 0.0 }
+        if isTransfer || isIncome { return 0.0 }
         if isRefund { return -abs(amount) }
         return abs(amount)
     }
