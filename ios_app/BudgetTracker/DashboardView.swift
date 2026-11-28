@@ -2989,15 +2989,55 @@ struct TransactionsAnalyticsTabView: View {
         return result
     }
     
-    private var filteredRecords: [Transaction] {
-        if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-            return activeTransactions
+    private func deduplicatedRecords(from txs: [Transaction]) -> [Transaction] {
+        var seenTransferUUIDs = Set<String>()
+        var result: [Transaction] = []
+        result.reserveCapacity(txs.count)
+        
+        for tx in txs {
+            if tx.isTransfer, let legs = db.transferLegs(for: tx) {
+                if seenTransferUUIDs.contains(legs.outflow.uuid) || seenTransferUUIDs.contains(legs.inflow.uuid) {
+                    continue
+                }
+                seenTransferUUIDs.insert(legs.outflow.uuid)
+                seenTransferUUIDs.insert(legs.inflow.uuid)
+                result.append(legs.outflow)
+            } else {
+                result.append(tx)
+            }
         }
-        let lower = searchText.lowercased()
-        return activeTransactions.filter {
-            $0.merchant.lowercased().contains(lower) ||
-            ($0.categoryName?.lowercased().contains(lower) ?? false) ||
-            ($0.notes?.lowercased().contains(lower) ?? false)
+        return result
+    }
+    
+    private var filteredRecords: [Transaction] {
+        let records = deduplicatedRecords(from: activeTransactions)
+        let trimmed = searchText.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return records
+        }
+        let lower = trimmed.lowercased()
+        return records.filter { tx in
+            if tx.merchant.lowercased().contains(lower) ||
+                (tx.categoryName?.lowercased().contains(lower) ?? false) ||
+                (tx.subCategory?.lowercased().contains(lower) ?? false) ||
+                (tx.notes?.lowercased().contains(lower) ?? false) {
+                return true
+            }
+            if tx.isTransfer && "transfer".contains(lower) {
+                return true
+            }
+            if let accID = tx.accountID, db.accountBreadcrumb(for: accID).lowercased().contains(lower) {
+                return true
+            }
+            if tx.isTransfer, let legs = db.transferLegs(for: tx) {
+                if let fromID = legs.outflow.accountID, db.accountBreadcrumb(for: fromID).lowercased().contains(lower) {
+                    return true
+                }
+                if let toID = legs.inflow.accountID, db.accountBreadcrumb(for: toID).lowercased().contains(lower) {
+                    return true
+                }
+            }
+            return false
         }
     }
     
@@ -3743,6 +3783,7 @@ struct TransactionsAnalyticsTabView: View {
             // Bottom Day Filter Strip (if day is clicked)
             if let sel = selectedCalendarDay {
                 let dayTxs = db.transactions.filter { Calendar.current.isDate($0.date, inSameDayAs: sel) }
+                let dayDisplayCount = deduplicatedRecords(from: dayTxs).count
                 let dayExpense = dayTxs.filter { !$0.isIncome && $0.source != "transfer" && $0.transferPairID == nil }.reduce(0) { $0 + abs($1.amount) }
                 let dayTransfers = dayTxs.filter { ($0.source == "transfer" || $0.transferPairID != nil) && $0.amount > 0 }.reduce(0) { $0 + $1.amount }
                 let f = DateFormatter()
@@ -3760,7 +3801,7 @@ struct TransactionsAnalyticsTabView: View {
                             .foregroundColor(.white)
                         let spentSummary = formatCurrencyWithCommas(dayExpense) + " spent"
                         let transferSummary = dayTransfers > 0 ? " • " + formatCurrencyWithCommas(dayTransfers) + " transferred" : ""
-                        Text("\(dayTxs.count) transactions • \(spentSummary)\(transferSummary)")
+                        Text("\(dayDisplayCount) \(dayDisplayCount == 1 ? "transaction" : "transactions") • \(spentSummary)\(transferSummary)")
                             .font(.system(size: 11))
                             .foregroundColor(AppleTheme.labelSecondary)
                     }
@@ -3802,15 +3843,55 @@ struct TransactionsAnalyticsTabView: View {
 struct TransactionRowView: View {
     let transaction: Transaction
     @ObservedObject var db: DatabaseManager
+    var isAccountScoped: Bool = false
     var onEdit: (() -> Void)? = nil
     
     var body: some View {
         let style = CategoryStyle.style(for: transaction.categoryName ?? "")
         let acc = db.accountsByID[transaction.accountID ?? ""]
         
+        let isTransferTx = transaction.isTransfer
+        let transferLegs = isTransferTx ? db.transferLegs(for: transaction) : nil
+        let isPairedTransfer = transferLegs != nil
         let isBalAdjustment = transaction.merchant == "Balance Adjustment" || transaction.subCategory == "Balance Adjustment"
         let isCardPayment = transaction.subCategory == "Credit Card Payment" || transaction.merchant.contains("Payment Received") || transaction.merchant.contains("Credit Card Payment")
-        let isRefundTx = transaction.source == "refund"
+        let isRefundTx = transaction.isRefund
+        
+        let rowTitle: String = {
+            if isPairedTransfer && !isAccountScoped, let legs = transferLegs {
+                let fromName = legs.outflow.accountID.map { db.accountBreadcrumb(for: $0) } ?? "Account"
+                let toName = legs.inflow.accountID.map { db.accountBreadcrumb(for: $0) } ?? "Account"
+                return "\(fromName) → \(toName)"
+            }
+            return transaction.merchant
+        }()
+        
+        let formattedAmountText: String = {
+            if isTransferTx {
+                if isBalAdjustment {
+                    return formatCurrencyWithCommas(abs(transaction.amount))
+                } else if isAccountScoped {
+                    let signedVal = transaction.amount < 0 ? abs(transaction.amount) : -abs(transaction.amount)
+                    return formatCurrencyWithCommas(signedVal, showSign: true)
+                } else {
+                    return formatCurrencyWithCommas(abs(transaction.amount))
+                }
+            } else if isRefundTx || transaction.isIncome {
+                return formatCurrencyWithCommas(abs(transaction.amount), showSign: true)
+            } else {
+                return formatCurrencyWithCommas(transaction.amount)
+            }
+        }()
+        
+        let amountColor: Color = {
+            if isTransferTx {
+                return isBalAdjustment ? AppleTheme.accentIndigo : AppleTheme.accentBlue
+            } else if isRefundTx || transaction.isIncome {
+                return AppleTheme.accentGreen
+            } else {
+                return .white
+            }
+        }()
         
         HStack(spacing: 12) {
             ZStack {
@@ -3818,19 +3899,19 @@ struct TransactionRowView: View {
                     .fill(isRefundTx ? AppleTheme.accentGreen :
                             (isCardPayment ? AppleTheme.accentGreen :
                                 (isBalAdjustment ? AppleTheme.accentIndigo :
-                                    (transaction.source == "transfer" ? AppleTheme.accentBlue : style.color))))
+                                    (isTransferTx ? AppleTheme.accentBlue : style.color))))
                     .frame(width: 36, height: 36)
                 Image(systemName: isRefundTx ? "arrow.uturn.backward" :
                         (isCardPayment ? "creditcard.fill" :
                             (isBalAdjustment ? "slider.horizontal.3" :
-                                (transaction.source == "transfer" ? "arrow.left.arrow.right" : style.icon))))
+                                (isTransferTx ? "arrow.left.arrow.right" : style.icon))))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
             }
             
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(transaction.merchant)
+                    Text(rowTitle)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.white)
                         .lineLimit(1)
@@ -3850,6 +3931,14 @@ struct TransactionRowView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(AppleTheme.accentGreen.opacity(0.18))
+                            .clipShape(Capsule())
+                    } else if isTransferTx {
+                        Text("Transfer")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(AppleTheme.accentBlue)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(AppleTheme.accentBlue.opacity(0.18))
                             .clipShape(Capsule())
                     }
                     
@@ -3875,7 +3964,7 @@ struct TransactionRowView: View {
                         .font(.system(size: 12))
                         .foregroundColor(AppleTheme.labelSecondary)
                     
-                    if let accID = acc?.id {
+                    if !(isPairedTransfer && !isAccountScoped), let accID = acc?.id {
                         Text("•")
                             .font(.system(size: 10))
                             .foregroundColor(AppleTheme.labelTertiary)
@@ -3902,9 +3991,9 @@ struct TransactionRowView: View {
             
             Spacer()
             
-            Text(formatCurrencyWithCommas(transaction.isIncome ? abs(transaction.amount) : transaction.amount, showSign: transaction.isIncome))
+            Text(formattedAmountText)
                 .font(.system(size: 15, weight: .bold, design: .rounded))
-                .foregroundColor(transaction.isIncome ? AppleTheme.accentGreen : .white)
+                .foregroundColor(amountColor)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -5682,6 +5771,7 @@ struct CategoryKeypadEntryView: View {
     @State private var showingMerchantPrompt = false
     @State private var showingNotePrompt = false
     @State private var showingManageSubCategories = false
+    @State private var showingAccountPicker = false
     @State private var customMerchantInput = ""
     
     private var isMathExpression: Bool {
@@ -5893,31 +5983,62 @@ struct CategoryKeypadEntryView: View {
                     // Row 2: Payment Method (Account) | Date | Repeat (Recurring) | Notes | Expense/Income
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            // Account (Payment Method) Selector Pill
-                            Menu {
-                                if db.accounts.isEmpty {
-                                    Text("No Accounts Configured")
-                                } else {
-                                    ForEach(db.accounts) { acc in
-                                        Button("\(db.accountBreadcrumb(for: acc.id)) (\(formatCurrencyWithCommas(db.effectiveBalance(for: acc.id))))") {
-                                            selectedAccount = acc
+                            // Account (Payment Method) Visual Selector Pill
+                            Button(action: {
+                                triggerKeyHaptic()
+                                showingAccountPicker = true
+                            }) {
+                                HStack(spacing: 6) {
+                                    if let acc = selectedAccount {
+                                        ZStack {
+                                            Circle()
+                                                .fill(acc.institutionColor)
+                                                .frame(width: 18, height: 18)
+                                            Image(systemName: acc.iconName)
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundColor(.white)
                                         }
+                                        Text(acc.name)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Text(formatCurrencyWithCommas(db.effectiveBalance(for: acc.id)))
+                                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                                            .foregroundColor(AppleTheme.labelSecondary)
+                                            .lineLimit(1)
+                                    } else {
+                                        Image(systemName: "creditcard.fill")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(AppleTheme.accentBlue)
+                                        Text(db.accounts.isEmpty ? "No Account" : "Select Account")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
                                     }
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundColor(AppleTheme.labelTertiary)
                                 }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "creditcard.fill")
-                                        .font(.system(size: 11))
-                                    Text(selectedAccount.map { db.accountBreadcrumb(for: $0.id) } ?? (db.accounts.isEmpty ? "No Account" : "Account"))
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(AppleTheme.bgTertiary)
+                                .padding(.leading, selectedAccount != nil ? 8 : 12)
+                                .padding(.trailing, 10)
+                                .padding(.vertical, 7)
+                                .background(
+                                    selectedAccount != nil
+                                        ? selectedAccount!.institutionColor.opacity(0.18)
+                                        : AppleTheme.bgTertiary
+                                )
                                 .clipShape(Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(
+                                            selectedAccount != nil
+                                                ? selectedAccount!.institutionColor.opacity(0.45)
+                                                : Color.white.opacity(0.08),
+                                            lineWidth: 0.75
+                                        )
+                                )
                             }
+                            .buttonStyle(.plain)
                             
                             // Date Selector Pill
                             Button(action: { showingDatePicker = true }) {
@@ -6106,6 +6227,26 @@ struct CategoryKeypadEntryView: View {
                 selectedSubCategory: $merchantName
             )
             .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showingAccountPicker) {
+            AccountPickerSheetView(
+                db: db,
+                selectedAccountID: Binding(
+                    get: { selectedAccount?.id },
+                    set: { newID in
+                        if let id = newID {
+                            selectedAccount = db.accountsByID[id] ?? db.accounts.first(where: { $0.id == id })
+                        } else {
+                            selectedAccount = nil
+                        }
+                    }
+                ),
+                title: isIncome ? "Deposit To Account" : "Pay With Account",
+                categoryName: category.name,
+                isExpense: !isIncome
+            )
+            .presentationDetents([.fraction(0.72), .large])
             .presentationDragIndicator(.visible)
         }
     }
@@ -6734,6 +6875,7 @@ struct AccountDetailSheetView: View {
                                         TransactionRowView(
                                             transaction: tx,
                                             db: db,
+                                            isAccountScoped: true,
                                             onEdit: { editingTx = tx }
                                         )
                                         
